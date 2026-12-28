@@ -4,6 +4,7 @@ import { requireSession } from "@/src/auth/guard"
 import { query, queryOne } from "@/src/db/client"
 import type { ContentItem } from "@/src/db/types"
 import { getStorage } from "@/src/storage"
+import type { UploadResult } from "./upload-result"
 
 // Upload content (image / video) and append it to the order's hidden list.
 // Storage backend is Vercel Blob in production and S3-compatible (RustFS)
@@ -13,10 +14,10 @@ export async function postContent(
   content: File,
   type: ContentItem["type"],
   duration: number,
-): Promise<void> {
+): Promise<UploadResult> {
   await requireSession()
   if (!content.name) {
-    return
+    return { ok: false, message: "ファイル名がありません" }
   }
 
   const contentsRow = await queryOne<{ area_id: string }>(
@@ -27,7 +28,7 @@ export async function postContent(
     [docId],
   )
   if (!contentsRow) {
-    return
+    return { ok: false, message: "アップロード先が見つかりません" }
   }
 
   const areaId = contentsRow.area_id
@@ -42,7 +43,7 @@ export async function postContent(
     )
     publicUrl = result.url
   } catch {
-    return
+    return { ok: false, message: "ファイルのアップロードに失敗しました" }
   }
 
   let viewTime = 2000
@@ -58,8 +59,12 @@ export async function postContent(
     type,
     viewTime,
   }
-  await query("UPDATE orders SET hidden = hidden || $2::jsonb WHERE id = $1", [
-    docId,
-    JSON.stringify([item]),
-  ])
+  const result = await query(
+    "UPDATE orders SET hidden = hidden || $2::jsonb WHERE id = $1",
+    [docId, JSON.stringify([item])],
+  )
+  if (result.rowCount === 0) {
+    return { ok: false, message: "アップロード先が見つかりません" }
+  }
+  return { ok: true }
 }

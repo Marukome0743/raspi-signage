@@ -16,6 +16,7 @@ import { useId, useState } from "react"
 import ErrorDialog from "@/components/dashboard/ErrorDialog"
 import { useOrderContext } from "@/components/dashboard/OrderContext"
 import { postContent } from "@/src/services/upload"
+import { failedUploads } from "@/src/services/upload-result"
 
 type UploadType = "image" | "video"
 
@@ -26,6 +27,9 @@ export default function DashboardUploadClient(): React.JSX.Element {
   const [error, setError] = useState<string>("")
   const [errorPart, setErrorPart] = useState<string>("")
   const [showError, setShowError] = useState<boolean>(false)
+  const [isUploading, setIsUploading] = useState(false)
+  const [isReading, setIsReading] = useState(false)
+  const busy = isUploading || isReading
   const { orderId, setProgress } = useOrderContext()
   const maxImageUpload = 4
   const inputId = useId()
@@ -34,10 +38,11 @@ export default function DashboardUploadClient(): React.JSX.Element {
     e: React.MouseEvent<HTMLButtonElement>,
   ): Promise<void> => {
     e.preventDefault()
-    if (orderId == null) {
+    if (orderId == null || busy) {
       return
     }
     try {
+      setIsUploading(true)
       setProgress(true)
       const uploadPromises = images.map((image, i) => {
         let duration = 0
@@ -49,22 +54,39 @@ export default function DashboardUploadClient(): React.JSX.Element {
         }
         return postContent(orderId, image, type, duration)
       })
-      await Promise.all(uploadPromises)
-      setImages([])
-      setPreviews([])
+      const results = await Promise.allSettled(uploadPromises)
+      const failed = failedUploads(results)
+      setImages(failed.map((index) => images[index]))
+      setPreviews(failed.map((index) => previews[index]))
+      if (failed.length > 0) {
+        setError(
+          `${failed.length}件のアップロードに失敗しました。再試行してください。`,
+        )
+        setErrorPart("")
+        setShowError(true)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "エラーが発生しました")
       setErrorPart("")
       setShowError(true)
     } finally {
       setProgress(false)
+      setIsUploading(false)
     }
   }
 
   const handleOnAddImage = async (
     e: React.ChangeEvent<HTMLInputElement>,
   ): Promise<void> => {
-    if (!e.target.files) {
+    if (!e.target.files || busy) {
+      return
+    }
+    const newFiles = Array.from(e.target.files)
+    if (images.length + newFiles.length > maxImageUpload) {
+      setError("最大4つまでアップロードできます")
+      setErrorPart("")
+      setShowError(true)
+      e.target.value = ""
       return
     }
     let validationFlg = false
@@ -101,24 +123,40 @@ export default function DashboardUploadClient(): React.JSX.Element {
       }
     }
     if (validationFlg) {
+      e.target.value = ""
       return
     }
-    setImages([...images, ...Array.from(e.target.files)])
-    const newFiles = Array.from(e.target.files)
-    const newPreviews = await Promise.all(
-      newFiles.map(
-        (file) =>
-          new Promise<string>((resolve) => {
-            const reader = new FileReader()
-            reader.onload = () => resolve(reader.result as string)
-            reader.readAsDataURL(file)
-          }),
-      ),
-    )
-    setPreviews([...previews, ...newPreviews])
+    setIsReading(true)
+    try {
+      const newPreviews = await Promise.all(
+        newFiles.map(
+          (file) =>
+            new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(reader.result as string)
+              reader.onerror = () =>
+                reject(new Error("プレビューの読み込みに失敗しました"))
+              reader.onabort = reader.onerror
+              reader.readAsDataURL(file)
+            }),
+        ),
+      )
+      setImages([...images, ...newFiles])
+      setPreviews([...previews, ...newPreviews])
+    } catch {
+      setError("プレビューの読み込みに失敗しました")
+      setErrorPart("")
+      setShowError(true)
+    } finally {
+      e.target.value = ""
+      setIsReading(false)
+    }
   }
 
   const handleOnRemoveImage = (index: number): void => {
+    if (busy) {
+      return
+    }
     const newImages = [...images]
     newImages.splice(index, 1)
     setImages(newImages)
@@ -131,7 +169,7 @@ export default function DashboardUploadClient(): React.JSX.Element {
     _: React.MouseEvent<HTMLElement>,
     newString: UploadType | null,
   ): void => {
-    if (newString == null) {
+    if (newString == null || busy) {
       return
     }
     setType(newString)
@@ -164,6 +202,7 @@ export default function DashboardUploadClient(): React.JSX.Element {
           <ToggleButtonGroup
             color="primary"
             value={type}
+            disabled={busy}
             exclusive
             onChange={toggleUploadType}
             aria-label="type"
@@ -180,7 +219,9 @@ export default function DashboardUploadClient(): React.JSX.Element {
             <label htmlFor={inputId}>
               <Button
                 variant="outlined"
-                disabled={images.length >= maxImageUpload || orderId == null}
+                disabled={
+                  busy || images.length >= maxImageUpload || orderId == null
+                }
                 component="span"
                 startIcon={<CloudUploadIcon />}
               >
@@ -190,7 +231,9 @@ export default function DashboardUploadClient(): React.JSX.Element {
                 id={inputId}
                 type="file"
                 multiple
-                disabled={images.length >= maxImageUpload || orderId == null}
+                disabled={
+                  busy || images.length >= maxImageUpload || orderId == null
+                }
                 onChange={(e) => handleOnAddImage(e)}
                 style={{ display: "none" }}
               />
@@ -198,7 +241,7 @@ export default function DashboardUploadClient(): React.JSX.Element {
             <Button
               variant="contained"
               onClick={(e) => handleOnUpload(e)}
-              disabled={images.length < 1 || orderId == null}
+              disabled={busy || images.length < 1 || orderId == null}
             >
               アップロード
             </Button>
@@ -220,6 +263,7 @@ export default function DashboardUploadClient(): React.JSX.Element {
                   >
                     <IconButton
                       aria-label="delete image"
+                      disabled={busy}
                       sx={{
                         position: "absolute",
                         top: 4,

@@ -13,6 +13,7 @@ interface State {
   hidden: Record<string, unknown>[]
   uploadCalls: { prefix: string; fileName: string }[]
   uploadError: Error | null
+  orderExists: boolean
   queryCalls: QueryCall[]
 }
 
@@ -21,6 +22,7 @@ const state: State = {
   hidden: [],
   uploadCalls: [],
   uploadError: null,
+  orderExists: true,
   queryCalls: [],
 }
 
@@ -28,12 +30,15 @@ mockDbClient({
   query: async (text: string, params?: unknown[]) => {
     state.queryCalls.push({ text, params: params ?? null })
     if (text.includes("UPDATE orders")) {
+      if (!state.orderExists) {
+        return { rows: [], rowCount: 0 }
+      }
       expect(text).toBe(
         "UPDATE orders SET hidden = hidden || $2::jsonb WHERE id = $1",
       )
       state.hidden.push(...JSON.parse(params?.[1] as string))
     }
-    return { rows: [] }
+    return { rows: [], rowCount: 1 }
   },
   queryOne: async (text: string) => {
     if (text.includes("FROM contents")) {
@@ -65,6 +70,7 @@ function reset() {
   state.hidden = []
   state.uploadCalls = []
   state.uploadError = null
+  state.orderExists = true
   state.queryCalls = []
 }
 
@@ -73,33 +79,54 @@ function orderUpdates() {
 }
 
 describe("postContent", () => {
-  test("returns early when content has no name", async () => {
+  test("reports failure when content has no name", async () => {
     reset()
-    await postContent("doc-1", {} as File, "image", 0)
+    expect((await postContent("doc-1", {} as File, "image", 0)).ok).toBe(false)
     expect(orderUpdates()).toHaveLength(0)
     expect(state.uploadCalls).toHaveLength(0)
   })
 
-  test("returns early when contents not found", async () => {
+  test("reports failure when contents not found", async () => {
     reset()
     state.contentsRow = null
-    await postContent("doc-1", { name: "test.png" } as File, "image", 0)
+    expect(
+      (await postContent("doc-1", { name: "test.png" } as File, "image", 0)).ok,
+    ).toBe(false)
     expect(orderUpdates()).toHaveLength(0)
   })
 
-  test("returns early on upload error", async () => {
+  test("reports storage upload errors", async () => {
     reset()
     state.contentsRow = { area_id: "0" }
     state.uploadError = new Error("fail")
-    await postContent("doc-1", { name: "test.png" } as File, "image", 0)
+    expect(
+      (await postContent("doc-1", { name: "test.png" } as File, "image", 0)).ok,
+    ).toBe(false)
     expect(orderUpdates()).toHaveLength(0)
+  })
+
+  test("reports failure if the order disappears before the append", async () => {
+    reset()
+    state.contentsRow = { area_id: "0" }
+    state.orderExists = false
+    const result = await postContent(
+      "doc-1",
+      { name: "test.png" } as File,
+      "image",
+      0,
+    )
+    expect(result.ok).toBe(false)
+    expect(state.hidden).toHaveLength(0)
   })
 
   test("uploads file and appends to hidden", async () => {
     reset()
     state.contentsRow = { area_id: "0" }
     state.hidden = [{ fileName: "old.png" }]
-    await postContent("doc-1", { name: "new.png" } as File, "image", 5000)
+    expect(
+      (await postContent("doc-1", { name: "new.png" } as File, "image", 5000))
+        .ok,
+    ).toBe(true)
     expect(state.uploadCalls).toEqual([{ prefix: "0", fileName: "new.png" }])
     const updates = orderUpdates()
     expect(updates).toHaveLength(1)
